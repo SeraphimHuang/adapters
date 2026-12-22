@@ -1,0 +1,10 @@
+model = "deepseek-v4.1-flash"
+web_search = "disabled"
+model_provider = "ppapi"
+model_reasoning_effort = "low"
+
+[model_providers.ppapi]
+name = "Harbor parity API (New API)"
+base_url = "https://app.ppapi.ai/v1"
+env_key = "PPAPI_API_KEY"
+wire_api = "responses"
