@@ -1,216 +1,333 @@
 ## Explicit Edit Benchmark → Harbor Adapter
 
-**Notice:**
-1. This is the template file for harbor adapter README. Please follow this structure and fill the contents and/or replace parts if necessary. If a prior version of the adapter code and README exists (i.e., under the `terminal-bench` repo), you could reuse some sections, but make sure they align with the new requirements and commands.
-2. Make sure your default task preparation dir is `datasets/explicit-edit` instead of other default paths like `tasks/explicit-edit`. If the prior version is using a different path, please update it accordingly.
-3. Read and understand our tutorial before you go — [agent version](https://www.harborframework.com/docs/datasets/adapters) or [human version](https://www.harborframework.com/docs/datasets/adapters-human).
-
 ## Overview
 
-Describe at a high level what Explicit Edit Benchmark evaluates. Include:
-- Task types, domains, languages, dataset size/splits
-- Provenance (paper/repo), licensing notes, known constraints
-- Any differences from similarly named benchmarks
-- Explicitly state how many tasks are in this adapter and how that number is derived from the source benchmark
-- Briefly mention the main modifications for adaptation (e.g., prompt changes for agents vs. LLMs, excluded tasks and reasons)
+This adapter converts the [Explicit Edit Benchmark](https://github.com/alexshpunt/explicit-edit-benchmark)
+into Harbor tasks. Each task asks a coding agent to make a fully specified edit to one or more files in
+`/workspace` (replace, insert, delete, copy, or move text, in code, prose, and Unicode-heavy files). A verifier
+then compares the whole workspace with the expected files byte for byte.
+
+- **Size:** 226 tasks, all of them: every task produced by upstream's generator (`explicitEditTasks()` in
+  `src/suites/explicit-edit/fixtures.ts`) at the pinned commit
+  [`6d2769d`](https://github.com/alexshpunt/explicit-edit-benchmark/tree/6d2769d2fbb547627b6f232541ff82ddfe81680c).
+  There are 21 task families and nothing is excluded.
+- **Splits:** `full` (all 226 tasks, the default) and `parity` (a frozen 22-task subset used for the parity
+  experiment; see [Parity](#comparison-with-original-benchmark-parity)).
+- **Metric:** first-attempt exact match (reward 1 when the workspace matches the expected files byte for byte,
+  otherwise 0).
+- **Modifications:** none to prompts, fixtures, or the comparison logic. The prompt is upstream's `task.prompt`
+  byte for byte, and `tests/verify.py` is a line-for-line port of upstream's `compareExplicitFiles`. Only the
+  packaging changes (Docker environment, Harbor verifier). See [Notes & Caveats](#notes--caveats) for the scoring
+  differences that follow from running inside Harbor.
+- **License:** the upstream benchmark is MIT-licensed (Copyright (c) 2026 Aleksandr Shpuntenko). The generated
+  tasks contain upstream prompts and fixtures, and `tests/verify.py` is a port of upstream code, under that
+  license.
 
 ## What is Explicit Edit Benchmark?
 
-Write a short paragraph explaining the original benchmark, goals, and audience. Link to the paper and/or site. Clarify scoring/metrics used in the original.
+Explicit Edit is an open benchmark by Aleksandr Shpuntenko that measures how accurately coding agents and
+agent harnesses edit files. The tasks are deliberately small: none needs deep reasoning or domain knowledge.
+The agent has to find the right text, change it, and leave every other byte as it was, so the score reflects
+the model, its tools, and the harness around them. The 226 deterministic tasks cover replacements, insertions,
+deletions, copies, moves, large files, several file types, and Unicode edge cases (CRLF line endings, a missing
+final newline, zero-width characters, mixed scripts).
+
+Upstream runs each task in a bubblewrap sandbox. A trial passes its first round when the agent exits 0,
+does not time out, emits no harness error events, and leaves the workspace an exact match. Upstream's
+leaderboard ([Benchmark Explorer](https://huggingface.co/spaces/alexshpunt/benchmark-explorer)) combines this
+first-round result with a recovery round in which the agent gets verifier feedback:
+`score = 0.75 × first exact + 0.25 × final exact`. It also reports an EOF-normalized diagnostic.
 
 ## Adapter Features
 
-Bullet the notable features your adapter implements. Examples to tailor/remove:
-- Automatic repo/data management (clone, cache, cleanup)
-- Comprehensive task generation (schema extraction, solution validation, id mapping)
-- Dockerized environments; language/toolchain support
-- Evaluation specifics (pytest, judge, diff checks, speedups, resource limits)
-- Prompt adaptations vs. the original harness (if any)
+- **Generation from upstream's own generator.** By default the adapter clones upstream at the pinned commit,
+  runs `npm ci`, and exports the task matrix with a small Node script (`export_tasks.mjs`). Nothing is
+  reimplemented, so task IDs, prompts, and fixtures are upstream's.
+- **Pinned source.** A local checkout passed with `--upstream-dir` must be the repository root at the pinned
+  commit, with no modified tracked files and no untracked files under `src/` or among the root package
+  manifests. Otherwise generation fails (`--allow-unpinned-upstream` turns this into a warning that records
+  the revision used).
+- **Byte-exact files.** Prompts and fixtures are written as raw UTF-8 bytes, so CRLF and
+  missing-final-newline fixtures stay exact. `instruction.md` is `task.prompt` with no added newline.
+- **Frozen parity split.** `--split parity` generates the 22 tasks listed in
+  `src/explicit_edit/parity_tasks.json`. The file uses upstream's `--task-manifest` format, so both sides run
+  the same tasks, and generation fails if any task's `fixtureSha256` has changed.
+- **Verifier that separates agent errors from infrastructure errors.** `tests/verify.py` checks its own
+  expected fixture against a sha256 manifest written at generation time. A missing, unreadable, or altered
+  fixture exits 2 without writing a reward, so Harbor reports `RewardFileNotFoundError` instead of scoring the
+  agent 0. Anything wrong with the workspace scores 0, as upstream does.
+- **Atomic, reproducible generation.** Each task is built in a staging directory and moved into place, so an
+  interrupted run never leaves a half-written task. Without `--overwrite`, an existing task directory is kept
+  only if it is byte-identical to a fresh build.
+- **Environment.** `ubuntu:24.04` pinned by digest, with `python3` and common command-line tools (`git`,
+  `ripgrep`, `perl`, `diffutils`, `patch`, `file`, `xxd`, `jq`, `curl`). The expected files are never in the
+  image; Harbor uploads `tests/` only after the agent finishes.
+- **No custom agent.** Parity uses Harbor's built-in `codex` agent; `parity/` holds the shared Codex
+  configuration and the scoring script (see [Parity](#comparison-with-original-benchmark-parity)).
 
 ## Generated Task Structure
 
-Show the on-disk layout produced by this adapter. Replace or extend as needed:
 ```
-explicit-edit/
-├── {task_id}/
-│   ├── task.toml                 # Task configuration
-│   ├── instruction.md            # Task instructions for the agent
-│   ├── environment/              # Container definition
-│   │   └── Dockerfile
-│   ├── solution/                 # Oracle/golden solution (optional if original benchmark doesn't have one)
-│   │   └── solve.sh
-│   └── tests/                    # Test assets and scripts
-│       └── test.sh               # Test execution script
+datasets/explicit-edit/
+├── {task_id}/                        # upstream task ID, e.g. literal-1-crlf-plain
+│   ├── task.toml                     # name explicit-edit/explicit-edit__{task_id}, upstream metadata
+│   ├── instruction.md                # upstream prompt, byte for byte
+│   ├── environment/
+│   │   ├── Dockerfile
+│   │   └── workspace/                # input files, copied to /workspace
+│   ├── solution/
+│   │   ├── solve.sh                  # oracle: copies the expected files into /workspace
+│   │   └── expected/
+│   └── tests/
+│       ├── test.sh                   # runs verify.py
+│       ├── verify.py                 # port of upstream compareExplicitFiles
+│       ├── expected/                 # expected workspace
+│       └── expected_manifest.json    # sha256 of each expected file
 ```
 
-And make sure your adapter code has a task-template directory that includes these files, even if they are empty or dummy. The adapter reads from the `task-template/` directory to replace/add contents and generate task directories correspondingly.
+Adapter code:
 
-The adapter is scaffolded as a Python package via `uv init --package`. A typical adapter code directory looks as follows:
 ```
-adapters/explicit-edit/
+src/explicit-edit/
 ├── README.md
 ├── adapter_metadata.json
 ├── parity_experiment.json
 ├── pyproject.toml
+├── run_explicit-edit.yaml            # oracle / general config
+├── run_explicit-edit_parity.yaml     # Harbor side of the parity experiment
+├── parity/
+│   ├── provider.json                 # provider description shared by both sides (no key)
+│   ├── codex-config.toml             # Codex config rendered by upstream's makeAdapter()
+│   ├── render_upstream_codex.mjs     # re-renders codex-config.toml
+│   └── score.py                      # scores both sides with upstream's first-exact rule
+├── tests/                            # adapter unit tests (pytest)
 └── src/explicit_edit/
-    ├── __init__.py
-    ├── adapter.py
-    ├── main.py
+    ├── adapter.py                    # ExplicitEditAdapter
+    ├── main.py                       # CLI
+    ├── export_tasks.mjs              # exports upstream tasks as JSON
+    ├── parity_tasks.json             # frozen parity subset
     └── task-template/
-        ├── task.toml
-        ├── instruction.md
-        ├── environment/
-        │   └── Dockerfile
-        ├── solution/
-        │   └── solve.sh
-        └── tests/
-            └── test.sh
 ```
 
-> **Note:** `adapter.py` should define a `<Benchmark>Adapter` class with a `run()` method if possible; `main.py` constructs the adapter and calls `run()` through the standard CLI flags.
-
-
 ## Run Evaluation / Harness
-Harbor Registry & Datasets makes running adapter evaluation easy and flexible.
 
 ### Running with Datasets Registry
 
- Simply run
+After the dataset is registered:
 
 ```bash
-# Use oracle agent (reference solution)
-uv run harbor run -d explicit-edit
+# Oracle (reference solution)
+harbor run -d explicit-edit/explicit-edit -a oracle
 
-# Use your specified agent and model
-uv run harbor run -d explicit-edit -a <agent_name> -m "<model_name>"
+# An agent and model
+harbor run -d explicit-edit/explicit-edit -a <agent_name> -m "<model_name>"
+
+# A single task
+harbor run -t explicit-edit/explicit-edit__literal-1-crlf-plain -a <agent_name> -m "<model_name>"
 ```
-from the harbor root to evaluate on the entire dataset.
-
-> [For adapter creators]: You will need to (1) upload the prepared task directories to https://github.com/laude-institute/harbor-datasets (2) Add your dataset entries to [registry.json](../../../registry.json) following a similar format as others. Only after all the PRs are merged, can you run the above scripts (otherwise the datasets are not yet registered). At development time, use the scripts below to run experiments.
-
-However, if you choose to prepare the task directories locally and/or with custom versions/subsets for evaluation, you may either use `harbor run` or `harbor trial`. Instructions for using the adapter code to prepare task directories are provided in the [Usage](#usage-create-task-directories) session.
 
 ### Using Job Configurations
-The example configuration file(s) for the adapter is provided under `harbor/adapters/explicit-edit`. You may either use `-c path/to/configuration.yaml` or `-p path/to/dataset` to run evaluation on the entire benchmark after preparing the task directories locally.
 
-> [For adapter creators]: Please specify the file(s), e.g., `run_explicit-edit.yaml`, `run_explicit-edit-python.yaml` for subsets/versions. Examples of config yaml can be seen from [harbor/examples/configs](../../../examples/configs/).
+Generate the tasks first (see [Usage](#usage-create-task-directories)), then from the adapters repository root:
 
 ```bash
-# From the repository root
-# Run a job with the default adapter configuration
-uv run harbor run -c adapters/explicit-edit/run_explicit-edit.yaml -a <agent_name> -m "<model_name>"
+# Oracle over all generated tasks
+harbor run -c src/explicit-edit/run_explicit-edit.yaml
 
-# Or run a job without configuration yaml but instead with locally prepared dataset path
-uv run harbor run -p datasets/explicit-edit -a <agent_name> -m "<model_name>"
+# Any agent over a locally generated dataset
+harbor run -p datasets/explicit-edit -a <agent_name> -m "<model_name>"
 
-# Resume a previously started job
-uv run harbor job resume -p /path/to/jobs/directory
+# Resume a job
+harbor job resume -p jobs/<job_dir>
 ```
 
-Results are saved in the `jobs/` directory by default (configurable via `jobs_dir` in the YAML config).
+Results are written to `jobs/`.
 
 ### Running Individual Trial
 
-For quick testing or debugging a single task:
-
 ```bash
-# Run a single task with oracle (pre-written solution)
-uv run harbor trial start -p datasets/explicit-edit/<task_id>
-
-# Run a single task with a specific agent and model
-uv run harbor trial start -p datasets/explicit-edit/<task_id> -a <agent_name> -m "<model_name>"
+harbor trial start -p datasets/explicit-edit/literal-1-crlf-plain -a oracle
+harbor trial start -p datasets/explicit-edit/literal-1-crlf-plain -a <agent_name> -m "<model_name>"
 ```
-
-Trial outputs are saved in the `trials/` directory by default (configurable via `--trials-dir`).
-
 
 ## Usage: Create Task Directories
 
 ```bash
-cd adapters/explicit-edit
+cd src/explicit-edit
+uv sync
 uv run explicit-edit --output-dir ../../datasets/explicit-edit
 ```
 
-Available flags:
-- `--output-dir` — Directory to write generated tasks (defaults to `datasets/explicit-edit` at the repo root)
-- `--limit` — Generate only the first N tasks
-- `--overwrite` — Overwrite existing tasks
-- `--task-ids` — Only generate specific task IDs
+This clones upstream at the pinned commit into a temporary directory and installs its npm dependencies
+(needs `git`, Node.js ≥ 24 and `npm`), then writes one directory per task.
 
-Tasks are written to `datasets/explicit-edit/` with one directory per task. Each task follows the structure shown in ["Generated Task Structure"](#generated-task-structure) above.
+Flags:
+- `--output-dir` — where to write tasks (default `datasets/explicit-edit` at the repository root)
+- `--limit N` — generate only the first N tasks
+- `--overwrite` — replace existing task directories (without it, existing ones are kept only if they are
+  byte-identical to a fresh build; otherwise generation fails)
+- `--task-ids ID [ID ...]` — generate only these upstream task IDs
+- `--split {full,parity}` — all 226 tasks (default) or the frozen 22-task parity subset
+- `--upstream-dir DIR` — use an existing upstream checkout (with `node_modules` installed) instead of cloning;
+  it must be at the pinned commit with no local changes
+- `--allow-unpinned-upstream` — with `--upstream-dir`, warn instead of failing when the checkout is not the
+  pinned source
+
+```bash
+# Parity subset
+uv run explicit-edit --split parity --output-dir ../../datasets/explicit-edit-parity
+```
 
 ## Comparison with Original Benchmark (Parity)
 
-Summarize how you validated fidelity to the original benchmark. Include a small table of headline metrics and a pointer to `parity_experiment.json`. Report each score as **mean ± sample SEM**.
+**Status: pending.** The parity plan below was confirmed with the Harbor team; runs start once API access is
+available. The table will be filled from `parity_experiment.json`.
 
-| Agent | Model | Metric | Number of Runs | Dataset Size | Original Benchmark Performance | Harbor Adapter Performance |
-|-------|-------|--------|------------------|--------------|------------------------------|----------------------------|
-| \<agent\>@\<agent_version\> | \<model\> | \<metric\> | \<n\> | \<size\> | \<x% ± y%\> | \<x% ± y%\> |
+| Agent | Model | Metric | Runs | Dataset Size | Original (mean ± SEM) | Harbor (mean ± SEM) |
+|-------|-------|--------|------|--------------|-----------------------|---------------------|
+| codex@0.179.0 | DeepSeek v4.1 Flash | first exact (%) | 3 | 22 (9.7% of 226) | pending | pending |
 
-If there's a prior version parity experiment done in `terminal-bench`:
-- If your parity for Harbor is a direct comparison to the original benchmark (which we recommend if claude-4.5-haiku is easily supported), then you may only include these scores and do not need to include the `terminal-bench` parity.
-- However, if you are comparing to `terminal-bench` adapters, then please include both parity scores to show that "original <--> terminal bench adapter" and then "terminal bench adapter <--> harbor adapter".
+**Plan.**
+- Agent: Codex CLI 0.179.0 on both sides (upstream harness `codex-cli-default`, Harbor agent `codex`),
+  reasoning effort `low`, web search disabled, the same `config.toml` (`parity/codex-config.toml`, rendered by
+  upstream's own `makeAdapter()` from `parity/provider.json`).
+- Tasks: the frozen 22-task subset in `src/explicit_edit/parity_tasks.json`, one task from each of the 21
+  families plus one edge case (`literal-1-no-final-newline-unicode`); 11 plain and 11 Unicode tasks, mostly
+  scale 100, two at scale 1000 and a few small ones covering CRLF, a missing final newline, zero-width
+  characters, and multi-file edits. Each entry carries upstream's `fixtureSha256`.
+- Runs: 120 s per attempt, no recoveries, no retries, the same concurrency, both sides on the same Ubuntu 24.04
+  machine. Order: a 5–10 task sanity run on both sides, then one full run on each side, then three runs per
+  side, alternating sides.
+- Metric: the parity metric is upstream's first-round rule applied to both sides (gated; see
+  [Notes & Caveats](#notes--caveats)). The workspace-only score (raw) is reported alongside it.
 
-Reproduction requirements and steps (mandatory):
-- Which repo/fork and commit to use for the original benchmark; which scripts/commands to run; any env variables needed
-- Which commands to run in Harbor to reproduce adapter-side results:
-  ```bash
-  uv run harbor run -c adapters/explicit-edit/run_explicit-edit.yaml -a <agent> -m "<model>"
-  ```
-- How to interpret the results/scores; if metrics are non-trivial, briefly explain their computation
+**Reproduce the original side** (Linux with bubblewrap, Node.js ≥ 24), in a checkout of upstream at `6d2769d`:
+
+```bash
+npm ci
+npm install -g @openai/codex@0.179.0
+export PPAPI_API_KEY=<key>
+ADAPTER=<adapters repo>/src/explicit-edit
+npm run bench:prepare -- --harness codex-cli-default --model <model-id> --thinking low \
+  --provider-file "$ADAPTER/parity/provider.json" --output parity.config.ts
+npm run bench:run -- --config parity.config.ts \
+  --task-manifest "$ADAPTER/src/explicit_edit/parity_tasks.json" \
+  --oracle-recoveries 0 --timeout-seconds 120 --concurrency 4 \
+  --results results --run-id original-run1
+```
+
+**Reproduce the Harbor side**, from the adapters repository root:
+
+```bash
+(cd src/explicit-edit && uv run explicit-edit --split parity --output-dir ../../datasets/explicit-edit-parity)
+export PPAPI_API_KEY=<key>
+harbor run -c src/explicit-edit/run_explicit-edit_parity.yaml
+```
+
+**Score both sides** with upstream's rule:
+
+```bash
+python3 src/explicit-edit/parity/score.py \
+  --manifest src/explicit-edit/src/explicit_edit/parity_tasks.json \
+  --harbor jobs/<run1> jobs/<run2> jobs/<run3> \
+  --original <upstream>/results/original-run1 <upstream>/results/original-run2 <upstream>/results/original-run3 \
+  --json parity-report.json
+```
+
+`score.py` prints raw and gated mean ± sample SEM per side, whether the run ranges overlap, and lists
+infrastructure failures that must be rerun, tasks that finished within 10 s of the time limit, and Harbor's
+timing overhead compared with Codex's own session. It exits 1 while any run is incomplete.
 
 ## Notes & Caveats
 
-Call out known limitations, failing instances, large downloads, platform caveats, time/memory constraints, or evaluation differences vs. the original benchmark.
+- **First exact only.** Harbor's reward is upstream's first-round exact match. Upstream's leaderboard score
+  (`0.75 × first exact + 0.25 × final exact`) also uses a recovery round with verifier feedback, which
+  Harbor's single-attempt trials do not have, so Harbor scores are not comparable with leaderboard scores.
+- **Gated vs raw score.** Upstream passes a first round only when the agent exits 0, does not time out,
+  emits no top-level Codex `error`/`turn.failed` event, and leaves an exact workspace
+  (`scripts/run-harness-batch.mjs`). Harbor's verifier sees only the workspace, and Harbor still grades
+  trials that time out or exit non-zero, so the Harbor reward is the raw score. For parity, `parity/score.py`
+  applies upstream's full rule to both sides (gated):
+  - timeouts, non-zero exits (including the subclasses Harbor derives from Codex output, such as
+    `ApiRateLimitError` or `ContextWindowExceededError`) and Codex error events count as failures, as they do
+    upstream;
+  - infrastructure failures (configuration, environment, or verifier errors on the Harbor side; a harness
+    exception outside the workspace comparison on the original side) are not scored; the affected trial is
+    rerun.
+- **EOF diagnostic.** `comparison.json` includes `filesMatchIgnoringEof`: the file set is correct and every
+  differing file matches after trailing `\r\n`/`\n` are stripped. Upstream's EOF-normalized pass also depends
+  on the agent's exit status, which the verifier cannot see, so this value is informational and is not part
+  of the reward.
+- **Verifier isolation.** The verifier runs in the agent's container (Harbor's shared mode). The agent runs
+  as root and could in principle tamper with `python3`. Harbor's separate mode was not used because it
+  sanitizes the workspace before verification and drops symlinks and FIFOs, which upstream counts as
+  failures, so a wrong workspace could pass.
+- **Tool environment.** Upstream's sandbox read-only binds the host's `/usr`, so the agent sees the tools
+  installed on the machine running the benchmark. The Harbor image installs a fixed set of common tools
+  (listed under Adapter Features). An agent that reaches for a tool missing from the image may behave
+  differently; parity sanity runs check Codex logs for `command not found`.
+- **Timing.** Both sides use 120 s per attempt, but upstream times only the Codex process, while Harbor's
+  agent timeout also covers its own launch steps. `score.py` measures the difference from Codex's session
+  logs; the timeout is kept at 120 s unless the measured overhead is significant, in which case the adjusted
+  value and the measurement will be recorded here.
+- **Codex launch.** The Codex version, `config.toml`, sandbox and approval mode, and reasoning effort match
+  upstream. Harbor additionally passes `--enable unified_exec` (already the default in Codex 0.179.0) and
+  omits `--ignore-rules` (Harbor uses a fresh `CODEX_HOME` with no rules files). Harbor installs Codex with
+  Node.js 22; the upstream side uses the host's Node.js (≥ 24). The parity config sets `CI=true`,
+  `LANG=C.UTF-8`, and `TERM=dumb` as upstream's sandbox does. The provider key is read from `PPAPI_API_KEY`
+  because Harbor clears `OPENAI_API_KEY` on the Codex command line.
+- **Users.** Upstream runs the agent as the host user inside bubblewrap; Harbor runs it in the container.
+- **Expected files.** The expected workspace exists only under `tests/` and `solution/`, never in the image.
 
 ## Installation / Prerequisites
 
-Adapters are managed as standalone uv Python packages. You can add or remove dependencies using `uv add` / `uv remove` from the adapter directory:
+- Docker, running
+- [Harbor](https://github.com/harbor-framework/harbor) CLI (`uv tool install harbor`)
+- [uv](https://docs.astral.sh/uv/)
+- For task generation: `git`, Node.js ≥ 24 (upstream's requirement) and `npm`
+- For the parity experiment: an API key exported as `PPAPI_API_KEY`; for the original side, Linux with
+  bubblewrap and Node.js ≥ 24
 
 ```bash
-cd adapters/explicit-edit
-uv add datasets  # add a dependency
-uv remove datasets  # remove a dependency
+cd src/explicit-edit
+uv sync
+uv run pytest        # adapter unit tests
 ```
-
-List environment setup specific to this adapter (edit as needed):
-- Docker installed and running
-- Harbor installed and working (see main repository README)
-- Python environment with dependencies:
-  ```bash
-  cd adapters/explicit-edit
-  uv sync
-  ```
-- Dataset-specific steps (e.g., creds, downloads):
-  - API keys for agents/models (export as environment variables)
-  - Large docker images, toolchains, or dataset downloads
-  - Any benchmark-specific dependencies
 
 ## Troubleshooting
 
-List frequent issues and fixes (docker cleanup, timeouts, flaky tests, etc.).
+- **`Local upstream checkout ... is not the pinned source`** — the `--upstream-dir` checkout is at another
+  commit, has local changes, or is a subdirectory. Check out `6d2769d` cleanly, or omit `--upstream-dir` to
+  clone it.
+- **`existing task dir(s) differ from what this adapter generates`** — the output directory holds tasks from
+  another version of the adapter. Rerun with `--overwrite`.
+- **`Parity manifest entry is unknown, duplicated, or changed`** — the upstream fixtures no longer match the
+  frozen parity subset; generate from the pinned commit.
+- **`RewardFileNotFoundError` on a trial** — the verifier found its own expected fixture missing or altered
+  (see the trial's verifier output). Regenerate the task; this is never scored as an agent failure.
+- **Docker build is slow the first time** — the image installs a few apt packages; later builds use the cache.
 
 ## Citation
 
-Provide BibTeX or links to cite the original benchmark (and this adapter if desired):
 ```bibtex
-@article{<key>,
-  title={<benchmark_name>: <paper title>},
-  author={<authors>},
-  year={<year>},
-  url={<paper_or_repo_url>}
+@misc{shpuntenko2026explicitedit,
+  title        = {Explicit Edit Benchmark},
+  author       = {Shpuntenko, Aleksandr},
+  year         = {2026},
+  howpublished = {\url{https://github.com/alexshpunt/explicit-edit-benchmark}}
 }
 ```
 
 ## Authors & Contributions
-This adapter is developed and maintained by [<your_name>](mailto:<your_email>) from the Harbor team.
+
+This adapter is developed and maintained by [Ziye Huang](mailto:ziyehuang69@gmail.com) ([@SeraphimHuang](https://github.com/SeraphimHuang)).
 
 **Issues and Contributions:**
-- Submit Issues and Pull Requests to the main repository
-- Follow the project's coding style and commit guidelines
+- Submit issues and pull requests to [harbor-index/adapters](https://github.com/harbor-index/adapters)
+- Benchmark issues belong upstream at
+  [alexshpunt/explicit-edit-benchmark](https://github.com/alexshpunt/explicit-edit-benchmark)
 
 ## Acknowledgement
 
-If you used API keys provided via [adapters/parity_api_instructions.md](../parity_api_instructions.md) for running parity experiments, please include the following acknowledgement:
-
-> API inference compute for running parity tests is generously supported by [2077AI](https://www.2077ai.com/) (https://www.2077ai.com/).
+API inference compute for running parity tests is generously supported by [2077AI](https://www.2077ai.com/)
+(https://www.2077ai.com/).
