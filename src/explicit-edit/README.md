@@ -180,24 +180,35 @@ uv run explicit-edit --split parity --output-dir ../../datasets/explicit-edit-pa
 
 ## Comparison with Original Benchmark (Parity)
 
-**Status: pending.** The parity plan below was confirmed with the Harbor team; runs start once API access is
-available. The table will be filled from `parity_experiment.json`.
+Parity was verified on the frozen 22-task subset (3 alternating rounds per side on the same Ubuntu 24.04.5 LTS
+x86_64 VM, Harbor 0.31.0). Raw and gated first-exact scores were identical across all 6 runs (0 timeouts,
+0 non-zero exits, 0 Codex error events, 0 `command not found`), and run-score ranges overlap
+(original `95.45%–100.00%` vs Harbor `90.91%–100.00%`). Results are recorded in `parity_experiment.json`.
 
 | Agent | Model | Metric | Runs | Dataset Size | Original (mean ± SEM) | Harbor (mean ± SEM) |
 |-------|-------|--------|------|--------------|-----------------------|---------------------|
-| codex@0.179.0 | DeepSeek v4.1 Flash | first exact (%) | 3 | 22 (9.7% of 226) | pending | pending |
+| codex@0.179.0 | deepseek-flash (DeepSeek-V4.1-Flash) | first exact (%) | 3 | 22 (9.7% of 226) | 98.48 ± 1.52 | 95.45 ± 2.62 |
 
-**Plan.**
+- **Per-run scores:** Original `[100.0, 95.45, 100.0]` (`22/22`, `21/22`, `22/22`); Harbor `[90.91, 100.0, 95.45]`
+  (`20/22`, `22/22`, `21/22`).
+- **Per-task agreement:** 20/22 tasks passed 3/3 on both sides; `delete-subset-100-plain` was stochastic on both
+  sides (2/3 original, 1/3 Harbor) and `unicode-fix-1-zero-width-unicode` passed 3/3 original and 2/3 Harbor.
+- **Links:** [Original benchmark](https://github.com/alexshpunt/explicit-edit-benchmark) ·
+  [Adapter PR #43](https://github.com/harbor-index/adapters/pull/43) (dataset PR and HuggingFace parity PR pending).
+
+**Setup.**
 - Agent: Codex CLI 0.179.0 on both sides (upstream harness `codex-cli-default`, Harbor agent `codex`),
   reasoning effort `low`, web search disabled, the same `config.toml` (`parity/codex-config.toml`, rendered by
-  upstream's own `makeAdapter()` from `parity/provider.json`).
+  upstream's own `makeAdapter()` from `parity/provider.json` pointing to DeepSeek's official Responses API
+  `https://api.deepseek.com` with model `deepseek-flash`).
 - Tasks: the frozen 22-task subset in `src/explicit_edit/parity_tasks.json`, one task from each of the 21
   families plus one edge case (`literal-1-no-final-newline-unicode`); 11 plain and 11 Unicode tasks, mostly
   scale 100, two at scale 1000 and a few small ones covering CRLF, a missing final newline, zero-width
   characters, and multi-file edits. Each entry carries upstream's `fixtureSha256`.
-- Runs: 120 s per attempt, no recoveries, no retries, the same concurrency, both sides on the same Ubuntu 24.04
-  machine. Order: a 5–10 task sanity run on both sides, then one full run on each side, then three runs per
-  side, alternating sides.
+- Runs: 120 s per attempt, no recoveries, no retries, concurrency 4, both sides on the same Ubuntu 24.04.5 LTS
+  x86_64 machine. Order: a 6-task sanity run on both sides, then Round 1 on both sides, then Rounds 2–3
+  alternating. One Harbor Round 3 trial (`multi-file-10-unicode`) hit `AgentSetupTimeoutError` during container
+  Node/Codex setup and was resumed with `harbor jobs resume --filter-error-type AgentSetupTimeoutError`.
 - Metric: the parity metric is upstream's first-round rule applied to both sides (gated; see
   [Notes & Caveats](#notes--caveats)). The workspace-only score (raw) is reported alongside it.
 
@@ -206,11 +217,15 @@ available. The table will be filled from `parity_experiment.json`.
 ```bash
 npm ci
 npm install -g @openai/codex@0.179.0
-export PPAPI_API_KEY=<key>
+export DEEPSEEK_API_KEY=<key>
 ADAPTER=<adapters repo>/src/explicit-edit
-npm run bench:prepare -- --harness codex-cli-default --model <model-id> --thinking low \
-  --provider-file "$ADAPTER/parity/provider.json" --output parity.config.ts
-npm run bench:run -- --config parity.config.ts \
+python3 -c 'import json, os; open("/tmp/ds_env.json", "w").write(json.dumps({"DEEPSEEK_API_KEY": os.environ["DEEPSEEK_API_KEY"]}))'
+chmod 600 /tmp/ds_env.json
+npm run bench:prepare -- --harness codex-cli-default --model deepseek-flash --thinking low \
+  --provider-file "$ADAPTER/parity/provider.json" --env-file /tmp/ds_env.json --output parity.config.json
+rm -f /tmp/ds_env.json
+# Verify with --smoke first (or set ready=true / EXPLICIT_EDIT_SMOKE_PASSED=1)
+EXPLICIT_EDIT_SMOKE_PASSED=1 npm run bench:run -- --config parity.config.json \
   --task-manifest "$ADAPTER/src/explicit_edit/parity_tasks.json" \
   --oracle-recoveries 0 --timeout-seconds 120 --concurrency 4 \
   --results results --run-id original-run1
@@ -220,7 +235,7 @@ npm run bench:run -- --config parity.config.ts \
 
 ```bash
 (cd src/explicit-edit && uv run explicit-edit --split parity --output-dir ../../datasets/explicit-edit-parity)
-export PPAPI_API_KEY=<key>
+export DEEPSEEK_API_KEY=<key>
 harbor run -c src/explicit-edit/run_explicit-edit_parity.yaml
 ```
 
@@ -267,14 +282,15 @@ timing overhead compared with Codex's own session. It exits 1 while any run is i
   (listed under Adapter Features). An agent that reaches for a tool missing from the image may behave
   differently; parity sanity runs check Codex logs for `command not found`.
 - **Timing.** Both sides use 120 s per attempt, but upstream times only the Codex process, while Harbor's
-  agent timeout also covers its own launch steps. `score.py` measures the difference from Codex's session
-  logs; the timeout is kept at 120 s unless the measured overhead is significant, in which case the adjusted
-  value and the measurement will be recorded here.
+  agent timeout also covers its own launch steps. Measured Harbor overhead across all 3 parity runs was
+  3.0–3.6 s mean (7.6 s max), with 0 trials near the 120 s limit, so the timeout stays at 120 s.
+  `run_explicit-edit_parity.yaml` sets `override_setup_timeout_sec: 900` so concurrent container Node/Codex
+  installs do not hit Harbor's 360 s setup timeout; this does not change the 120 s execution timeout.
 - **Codex launch.** The Codex version, `config.toml`, sandbox and approval mode, and reasoning effort match
   upstream. Harbor additionally passes `--enable unified_exec` (already the default in Codex 0.179.0) and
   omits `--ignore-rules` (Harbor uses a fresh `CODEX_HOME` with no rules files). Harbor installs Codex with
   Node.js 22; the upstream side uses the host's Node.js (≥ 24). The parity config sets `CI=true`,
-  `LANG=C.UTF-8`, and `TERM=dumb` as upstream's sandbox does. The provider key is read from `PPAPI_API_KEY`
+  `LANG=C.UTF-8`, and `TERM=dumb` as upstream's sandbox does. The provider key is read from `DEEPSEEK_API_KEY`
   because Harbor clears `OPENAI_API_KEY` on the Codex command line.
 - **Users.** Upstream runs the agent as the host user inside bubblewrap; Harbor runs it in the container.
 - **Expected files.** The expected workspace exists only under `tests/` and `solution/`, never in the image.
@@ -285,7 +301,7 @@ timing overhead compared with Codex's own session. It exits 1 while any run is i
 - [Harbor](https://github.com/harbor-framework/harbor) CLI (`uv tool install harbor`)
 - [uv](https://docs.astral.sh/uv/)
 - For task generation: `git`, Node.js ≥ 24 (upstream's requirement) and `npm`
-- For the parity experiment: an API key exported as `PPAPI_API_KEY`; for the original side, Linux with
+- For the parity experiment: an API key exported as `DEEPSEEK_API_KEY`; for the original side, Linux with
   bubblewrap and Node.js ≥ 24
 
 ```bash

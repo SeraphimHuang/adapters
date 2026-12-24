@@ -1,9 +1,9 @@
 {
-  "id": "ppapi",
-  "displayName": "Harbor parity API (New API)",
-  "apiKeyEnv": "PPAPI_API_KEY",
+  "id": "deepseek",
+  "displayName": "DeepSeek",
+  "apiKeyEnv": "DEEPSEEK_API_KEY",
   "endpoints": {
-    "responses": "https://app.ppapi.ai/v1"
+    "responses": "https://api.deepseek.com"
   },
   "codexReasoningEffort": true
 }
