@@ -194,7 +194,10 @@ x86_64 VM, Harbor 0.31.0). Raw and gated first-exact scores were identical acros
 - **Per-task agreement:** 20/22 tasks passed 3/3 on both sides; `delete-subset-100-plain` was stochastic on both
   sides (2/3 original, 1/3 Harbor) and `unicode-fix-1-zero-width-unicode` passed 3/3 original and 2/3 Harbor.
 - **Links:** [Original benchmark](https://github.com/alexshpunt/explicit-edit-benchmark) ·
-  [Adapter PR #43](https://github.com/harbor-index/adapters/pull/43) (dataset PR and HuggingFace parity PR pending).
+  [Adapter PR #43](https://github.com/harbor-index/adapters/pull/43) ·
+  [Dataset PR #407](https://github.com/harbor-framework/harbor-datasets/pull/407) ·
+  [HuggingFace Parity PR #404](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/404)
+  ([pinned mirror](https://huggingface.co/datasets/SeraphimHuang/explicit-edit-parity-experiments/tree/803ee34e776b93b26d38a363212e5490f266b470/adapters/explicit-edit)).
 
 **Setup.**
 - Agent: Codex CLI 0.179.0 on both sides (upstream harness `codex-cli-default`, Harbor agent `codex`),

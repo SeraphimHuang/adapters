@@ -12,8 +12,12 @@
     "adapter_pr": [
       "https://github.com/harbor-index/adapters/pull/43"
     ],
-    "dataset_pr": [],
-    "parity_pr": [],
+    "dataset_pr": [
+      "https://github.com/harbor-framework/harbor-datasets/pull/407"
+    ],
+    "parity_pr": [
+      "https://huggingface.co/datasets/harborframework/parity-experiments/discussions/404"
+    ],
     "metrics": [
       {
         "benchmark_name": "Explicit Edit Benchmark",
